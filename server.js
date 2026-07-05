@@ -487,16 +487,17 @@ async function sendNtfyNotification(data) {
   }
 
   try {
-    const url = `${CONFIG.NTFY_SERVER.replace(/\/$/, '')}/${CONFIG.NTFY_TOPIC}`;
+    const baseUrl = CONFIG.NTFY_SERVER.replace(/\/$/, '');
     const message = `Dryer finished! Power is now ${data.currentPower.toFixed(1)}W (was ${data.previousPower.toFixed(1)}W).`;
 
-    // JSON body avoids HTTP header encoding limits (emoji in Title fails as a header)
-    const response = await fetch(url, {
+    // JSON must be POSTed to the ntfy root URL with topic in the body (not /topic).
+    const response = await fetch(baseUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
+        topic: CONFIG.NTFY_TOPIC,
         title: '🧺 Dryer Finished!',
         message,
         priority: 4,
