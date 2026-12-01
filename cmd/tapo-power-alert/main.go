@@ -82,6 +82,7 @@ func main() {
 	log.Printf("📊 Cooling threshold: %dW (below = finishing)", cfg.CoolingThreshold)
 	log.Printf("📊 Off threshold: %dW", cfg.OffThreshold)
 	log.Printf("🔁 Cooldown readings: %d (every %ds)", cfg.CooldownReadings, cfg.CheckIntervalSecs)
+	log.Printf("🔁 Rearm readings: %d (consecutive at or above %dW after a notification)", cfg.RearmReadings, cfg.CoolingThreshold)
 	log.Printf("🌐 %s", netutil.DescribeResolver(cfg.DNSServer))
 
 	// Start monitoring loop

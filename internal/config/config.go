@@ -29,6 +29,7 @@ type Config struct {
 	OffThreshold      int
 	CoolingThreshold  int
 	CooldownReadings  int
+	RearmReadings     int
 	CheckIntervalSecs int
 
 	// Port is nil when the HTTP API is disabled (PORT empty or "0").
@@ -71,6 +72,7 @@ func Load(envFile string) (*Config, error) {
 		OffThreshold:      getenvIntDefault("OFF_THRESHOLD", 50),
 		CoolingThreshold:  getenvIntDefault("COOLING_THRESHOLD", 100),
 		CooldownReadings:  getenvIntDefault("COOLDOWN_READINGS", 3),
+		RearmReadings:     getenvIntDefault("REARM_READINGS", 3),
 		CheckIntervalSecs: getenvIntDefault("CHECK_INTERVAL", 60),
 		Port:              parsePort(os.Getenv("PORT")),
 		DNSServer:         getenvDefault("DNS_SERVER", "1.1.1.1:53"),

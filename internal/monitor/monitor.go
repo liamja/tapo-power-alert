@@ -83,6 +83,7 @@ func (m *Monitor) thresholds() dryer.Thresholds {
 		OffThreshold:     m.cfg.OffThreshold,
 		CoolingThreshold: m.cfg.CoolingThreshold,
 		CooldownReadings: m.cfg.CooldownReadings,
+		RearmReadings:    m.cfg.RearmReadings,
 	}
 }
 

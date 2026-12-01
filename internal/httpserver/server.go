@@ -71,12 +71,13 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 	}
 	snap := s.mon.State()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"previousPower":           snap.PreviousPower,
-		"consecutiveLowReadings":  snap.ConsecutiveLowReadings,
-		"notificationSent":        snap.NotificationSent,
-		"hasSeenHeatingThisCycle": snap.HasSeenHeatingThisCycle,
-		"isFirstCheck":            snap.IsFirstCheck,
-		"timestamp":               time.Now().UTC().Format(time.RFC3339Nano),
+		"previousPower":            snap.PreviousPower,
+		"consecutiveLowReadings":   snap.ConsecutiveLowReadings,
+		"consecutiveRearmReadings": snap.ConsecutiveRearmReadings,
+		"notificationSent":         snap.NotificationSent,
+		"hasSeenHeatingThisCycle":  snap.HasSeenHeatingThisCycle,
+		"isFirstCheck":             snap.IsFirstCheck,
+		"timestamp":                time.Now().UTC().Format(time.RFC3339Nano),
 	})
 }
 

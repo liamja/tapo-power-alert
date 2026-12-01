@@ -27,7 +27,7 @@ func TestLoadFromDotEnv(t *testing.T) {
 		"TAPO_EMAIL", "TAPO_PASSWORD", "TAPO_DEVICE_IP", "NTFY_TOPIC",
 		"HEATING_THRESHOLD", "PORT", "DNS_SERVER", "NTFY_SERVER",
 		"RUNNING_THRESHOLD", "OFF_THRESHOLD", "COOLING_THRESHOLD",
-		"COOLDOWN_READINGS", "CHECK_INTERVAL", "ENV_FILE",
+		"COOLDOWN_READINGS", "REARM_READINGS", "CHECK_INTERVAL", "ENV_FILE",
 	}
 	for _, k := range keys {
 		t.Setenv(k, "")
@@ -55,6 +55,9 @@ func TestLoadFromDotEnv(t *testing.T) {
 	}
 	if cfg.NtfyServer != "https://ntfy.sh" {
 		t.Fatalf("ntfy server default=%s", cfg.NtfyServer)
+	}
+	if cfg.RearmReadings != 3 {
+		t.Fatalf("rearm default=%d", cfg.RearmReadings)
 	}
 	if missing := cfg.ValidateRequired(); len(missing) != 0 {
 		t.Fatalf("unexpected missing: %v", missing)
@@ -122,5 +125,28 @@ func TestInlineCommentsInDotEnv(t *testing.T) {
 	}
 	if cfg.RunningThreshold != 900 {
 		t.Fatalf("running=%d", cfg.RunningThreshold)
+	}
+}
+
+func TestRearmReadingsFromDotEnv(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".env")
+	content := "" +
+		"TAPO_EMAIL=a@b.c\n" +
+		"TAPO_PASSWORD=pw\n" +
+		"TAPO_DEVICE_IP=10.0.0.1\n" +
+		"REARM_READINGS=2 # consecutive above cooling\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"TAPO_EMAIL", "TAPO_PASSWORD", "TAPO_DEVICE_IP", "REARM_READINGS"} {
+		_ = os.Unsetenv(k)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.RearmReadings != 2 {
+		t.Fatalf("rearm=%d", cfg.RearmReadings)
 	}
 }

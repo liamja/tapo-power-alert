@@ -169,6 +169,7 @@ COOLING_THRESHOLD=100
 OFF_THRESHOLD=50
 RUNNING_THRESHOLD=800
 COOLDOWN_READINGS=3
+REARM_READINGS=3
 CHECK_INTERVAL=60
 PORT=3000                 # 0 or empty disables the HTTP API
 API_KEY=your-secret-key   # optional
@@ -187,7 +188,8 @@ Heating (>1500W)  →  Cooling (≥100W)  →  Finished (<100W)  →  Alert
 2. Wait until power exceeds `HEATING_THRESHOLD`
 3. Ignore cooling (≥ `COOLING_THRESHOLD`)
 4. When power stays below `COOLING_THRESHOLD` for `COOLDOWN_READINGS` checks, notify
-5. Reset when the next heating cycle starts
+5. After a notification, if power stays at or above `COOLING_THRESHOLD` for `REARM_READINGS` checks (default 3), clear the sent flag and treat the cycle as still running — so a later finish can notify. A one-minute anti-crease tumble does not re-arm; a sustained run does. Heating still re-arms immediately.
+6. A new heating cycle also resets the sent flag
 
 ## API endpoints
 
@@ -254,6 +256,7 @@ See [`legacy/`](legacy/) for `server.js` and its `package.json`. Prefer the Go b
 | No push | Confirm ntfy subscription to the exact topic; check logs |
 | Process dies overnight | Battery unrestricted + `termux-wake-lock` + `termux-services` |
 | Alert while still tumbling | Raise `COOLING_THRESHOLD` or `COOLDOWN_READINGS` |
+| No alert after a mid-cycle pause | Lower `REARM_READINGS` (default 3) so a sustained run above `COOLING_THRESHOLD` re-arms; a single anti-crease tumble is ignored |
 
 ## Security
 
