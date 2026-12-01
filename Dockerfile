@@ -2,7 +2,7 @@ FROM oven/bun:1-alpine
 
 WORKDIR /app
 
-COPY package.json server.js ./
+COPY legacy/package.json legacy/server.js ./
 
 EXPOSE 3000
 
