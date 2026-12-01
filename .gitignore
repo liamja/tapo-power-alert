@@ -2,6 +2,12 @@
 node_modules/
 bun.lockb
 
+# Go
+/dist/
+*.exe
+*.test
+/coverage.out
+
 # WireGuard client config (private keys)
 wireguard/*.conf
 
