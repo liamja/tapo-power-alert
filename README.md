@@ -135,6 +135,8 @@ On **each** phone: install ntfy → subscribe to your `NTFY_TOPIC`.
 - Push notifications via [ntfy](https://ntfy.sh); optional email via Postmark
 - Detects real “finished” state (heating → cool tumble → below threshold)
 - Validates Tapo credentials on startup
+- **Auth-failure ntfy alert** when KLAP credentials are rejected (deduped per outage; see below)
+- Optional **1Password Service Account** password refresh on auth failure
 - Optional HTTP API (`/status`, `/check`, `/state`, `/reset`, …)
 - Single static binary; embedded Mozilla CA bundle + configurable DNS for Android
 
@@ -175,6 +177,40 @@ PORT=3000                 # 0 or empty disables the HTTP API
 API_KEY=your-secret-key   # optional
 DNS_SERVER=1.1.1.1:53     # optional Android DNS fallback
 ```
+
+### Auth-failure alerts
+
+When the P110 rejects KLAP authentication (wrong password/email, or third-party compatibility disabled), the monitor sends an ntfy alert asking you to update `TAPO_PASSWORD`. Transient network errors (timeout, EOF, connection refused) do **not** trigger this alert.
+
+**Dedup:** one alert per auth outage. The flag resets when authentication succeeds again. If the outage lasts longer than 24 hours, at most one re-alert is sent. Secrets are never included in notifications or logs.
+
+### Optional 1Password password refresh
+
+If both variables below are set, a KLAP credential mismatch triggers a fetch of the latest password from 1Password before alerting:
+
+```bash
+OP_SERVICE_ACCOUNT_TOKEN=ops_...
+OP_TAPO_PASSWORD_REF=op://TapoAlerts/Tapo/password
+# OP_REFRESH_COOLDOWN_SECS=900   # default 15 minutes between fetch attempts
+```
+
+Leave them unset to disable — existing `.env` setups are unchanged.
+
+**Behaviour**
+
+1. On credential mismatch, if the refresh cooldown has elapsed, resolve `OP_TAPO_PASSWORD_REF`.
+2. If the fetched password differs from the in-memory `TAPO_PASSWORD`, retry KLAP auth immediately.
+3. On success: update in-memory credentials, persist `TAPO_PASSWORD` to the `.env` file (other keys/comments preserved, `0600` permissions, safe quoting), and **skip** the auth-failure ntfy alert.
+4. If the fetch fails, the password is unchanged, or KLAP still fails → fall back to the deduplicated auth-failure alert.
+
+**Setup (read-only Service Account)**
+
+1. In 1Password, create a dedicated vault (e.g. `TapoAlerts`) and an item whose password field is your Tapo account password.
+2. Create a [Service Account](https://developer.1password.com/docs/service-accounts/get-started/) with **read-only** access to that vault only.
+3. Copy the service account token into `OP_SERVICE_ACCOUNT_TOKEN` and set `OP_TAPO_PASSWORD_REF` to `op://<vault>/<item>/password`.
+4. Ensure the phone can reach `1password.com` (and your ntfy server) over the network.
+
+The Go binary embeds the official 1Password SDK (pure-Go wazero WASM; `CGO_ENABLED=0` static `linux/arm64` builds stay fully static — no `op` CLI required on the device).
 
 ## How it works
 
@@ -222,11 +258,12 @@ make build-arm64   # linux/arm64 static → dist/tapo-power-alert-linux-arm64
 tapo-power-alert/
 ├── cmd/tapo-power-alert/   # main
 ├── internal/
-│   ├── config/             # .env + env vars
+│   ├── config/             # .env + env vars (+ safe .env password persistence)
 │   ├── dryer/              # finished-cycle state machine
 │   ├── tapo/               # KLAP local protocol
-│   ├── notify/             # ntfy + Postmark
-│   ├── monitor/            # glue + reconnect
+│   ├── notify/             # ntfy + Postmark (+ auth-failure alerts)
+│   ├── monitor/            # glue + reconnect + auth alert / 1Password refresh
+│   ├── opsecret/           # optional 1Password Service Account secret resolve
 │   ├── httpserver/         # HTTP API
 │   └── netutil/            # DNS fallback + embedded CA bundle
 ├── legacy/                 # previous Bun server.js
@@ -251,7 +288,9 @@ See [`legacy/`](legacy/) for `server.js` and its `package.json`. Prefer the Go b
 
 | Problem | Fix |
 |---------|-----|
-| Credential validation failed | Enable Third-Party Compatibility in the Tapo app; confirm IP and account |
+| Credential validation failed | Enable Third-Party Compatibility in the Tapo app; confirm IP and account; check auth-failure ntfy / 1Password refresh logs |
+| Auth-failure ntfy spam | Should not happen — alerts are once per outage (24h re-alert max). Confirm you are on a build with auth-alert dedup |
+| 1Password refresh never runs | Both `OP_SERVICE_ACCOUNT_TOKEN` and `OP_TAPO_PASSWORD_REF` must be set; wait for `OP_REFRESH_COOLDOWN_SECS` |
 | DNS / ntfy TLS errors on phone | Ensure `DNS_SERVER` is reachable; binary embeds CA roots — update the binary if roots are stale |
 | No push | Confirm ntfy subscription to the exact topic; check logs |
 | Process dies overnight | Battery unrestricted + `termux-wake-lock` + `termux-services` |

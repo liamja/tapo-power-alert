@@ -81,7 +81,8 @@ func (p *KlapProtocol) handshake1(localSeed []byte, username, password string, q
 
 	if resp.StatusCode == http.StatusForbidden {
 		return nil, nil, nil, "", fmt.Errorf(
-			"handshake1 forbidden (403). Enable Third-Party Compatibility in the Tapo app: Me → Third-Party Services.",
+			"%w: handshake1 forbidden (403). Enable Third-Party Compatibility in the Tapo app: Me → Third-Party Services",
+			ErrAuthFailure,
 		)
 	}
 	if resp.StatusCode != http.StatusOK {
@@ -115,7 +116,8 @@ func (p *KlapProtocol) handshake1(localSeed []byte, username, password string, q
 	}
 
 	return nil, nil, nil, "", fmt.Errorf(
-		"authentication failed during handshake1. The device responded, but credentials did not match.",
+		"%w: authentication failed during handshake1; device responded but credentials did not match",
+		ErrCredentialMismatch,
 	)
 }
 
@@ -142,6 +144,9 @@ func (p *KlapProtocol) handshake2(localSeed, remoteSeed, authHash []byte, quiet 
 	io.Copy(io.Discard, resp.Body)
 
 	if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			return fmt.Errorf("%w: handshake2 failed: %d", ErrCredentialMismatch, resp.StatusCode)
+		}
 		return fmt.Errorf("handshake2 failed: %d", resp.StatusCode)
 	}
 	if !quiet {

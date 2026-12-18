@@ -47,6 +47,22 @@ func NewSender(cfg *config.Config, httpClient *http.Client) *Sender {
 	return &Sender{cfg: cfg, httpClient: httpClient}
 }
 
+// SendAuthFailureAlert notifies via ntfy that Tapo authentication failed and
+// the password likely needs updating. Never includes secrets. No-op when ntfy
+// is not configured.
+func (s *Sender) SendAuthFailureAlert() Result {
+	channels := map[string]ChannelResult{}
+	if !s.cfg.NtfyEnabled() {
+		return Result{
+			Success:  false,
+			Error:    "ntfy not configured",
+			Channels: channels,
+		}
+	}
+	channels["ntfy"] = s.sendNtfyAuthFailure()
+	return Result{Success: channels["ntfy"].Success, Channels: channels}
+}
+
 // Send dispatches to all configured channels (parity with server.js sendNotifications).
 func (s *Sender) Send(data Payload) Result {
 	channels := map[string]ChannelResult{}
@@ -78,22 +94,30 @@ func (s *Sender) Send(data Payload) Result {
 }
 
 func (s *Sender) sendNtfy(data Payload) ChannelResult {
+	message := fmt.Sprintf(
+		"Dryer finished! Power is now %.1fW (was %.1fW).",
+		data.CurrentPower, data.PreviousPower,
+	)
+	return s.postNtfy("🧺 Dryer Finished!", message, 4, []string{"laundry", "white_check_mark"})
+}
+
+func (s *Sender) sendNtfyAuthFailure() ChannelResult {
+	message := "Tapo authentication failed. Update TAPO_PASSWORD (or refresh it in 1Password) — the dryer monitor cannot authenticate to the plug."
+	return s.postNtfy("⚠️ Tapo Auth Failed", message, 5, []string{"warning", "key"})
+}
+
+func (s *Sender) postNtfy(title, message string, priority int, tags []string) ChannelResult {
 	if !s.cfg.NtfyEnabled() {
 		return ChannelResult{Success: false, Error: "ntfy not configured"}
 	}
 
 	baseURL := strings.TrimRight(s.cfg.NtfyServer, "/")
-	message := fmt.Sprintf(
-		"Dryer finished! Power is now %.1fW (was %.1fW).",
-		data.CurrentPower, data.PreviousPower,
-	)
-
 	body, err := json.Marshal(map[string]any{
 		"topic":    s.cfg.NtfyTopic,
-		"title":    "🧺 Dryer Finished!",
+		"title":    title,
 		"message":  message,
-		"priority": 4,
-		"tags":     []string{"laundry", "white_check_mark"},
+		"priority": priority,
+		"tags":     tags,
 	})
 	if err != nil {
 		return ChannelResult{Success: false, Error: err.Error()}

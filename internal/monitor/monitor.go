@@ -1,6 +1,7 @@
 package monitor
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"net/http"
@@ -11,8 +12,16 @@ import (
 	"github.com/liamja/tapo-power-alert/internal/config"
 	"github.com/liamja/tapo-power-alert/internal/dryer"
 	"github.com/liamja/tapo-power-alert/internal/notify"
+	"github.com/liamja/tapo-power-alert/internal/opsecret"
 	"github.com/liamja/tapo-power-alert/internal/tapo"
 )
+
+// Auth alert behaviour:
+//   - On the first credential/auth failure of an outage, send one ntfy alert
+//     (unless 1Password self-heal succeeds first).
+//   - While the outage continues, do not re-alert more than once per 24h.
+//   - When authentication succeeds again, reset so the next outage alerts once.
+const authRealertInterval = 24 * time.Hour
 
 // DeviceStatus mirrors the /status JSON from server.js.
 type DeviceStatus struct {
@@ -50,19 +59,51 @@ type Monitor struct {
 	httpClient *http.Client
 	state      *dryer.State
 	notifier   *notify.Sender
+	opResolver opsecret.Resolver
 
 	mu         sync.Mutex
 	tapoClient *tapo.LocalClient
+
+	// Auth-failure alert dedup (guarded by mu).
+	authAlertSent   bool
+	authLastAlertAt time.Time
+
+	// 1Password refresh cooldown (guarded by mu).
+	opLastRefreshAttempt time.Time
+
+	// now is injectable for tests.
+	now func() time.Time
+}
+
+// Option configures an optional Monitor dependency (tests).
+type Option func(*Monitor)
+
+// WithSecretResolver overrides the 1Password secret resolver.
+func WithSecretResolver(r opsecret.Resolver) Option {
+	return func(m *Monitor) { m.opResolver = r }
+}
+
+// WithClock overrides the time source (tests).
+func WithClock(now func() time.Time) Option {
+	return func(m *Monitor) { m.now = now }
 }
 
 // New creates a Monitor.
-func New(cfg *config.Config, httpClient *http.Client) *Monitor {
-	return &Monitor{
+func New(cfg *config.Config, httpClient *http.Client, opts ...Option) *Monitor {
+	m := &Monitor{
 		cfg:        cfg,
 		httpClient: httpClient,
 		state:      dryer.NewState(),
 		notifier:   notify.NewSender(cfg, httpClient),
+		now:        time.Now,
 	}
+	if cfg != nil && cfg.OnePasswordEnabled() {
+		m.opResolver = opsecret.NewSDKResolver(cfg.OpServiceAccountToken)
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
 }
 
 // State returns a snapshot of the dryer state machine.
@@ -89,21 +130,147 @@ func (m *Monitor) thresholds() dryer.Thresholds {
 
 func (m *Monitor) getTapoClient(forceReconnect bool) (*tapo.LocalClient, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	if forceReconnect {
 		m.tapoClient = nil
 	}
 	if m.tapoClient != nil {
-		return m.tapoClient, nil
+		c := m.tapoClient
+		m.mu.Unlock()
+		return c, nil
+	}
+	email := m.cfg.TapoEmail
+	password := m.cfg.TapoPassword
+	ip := m.cfg.TapoDeviceIP
+	m.mu.Unlock()
+
+	client := tapo.NewLocalClient(m.httpClient)
+	err := client.Connect(ip, email, password, forceReconnect)
+	if err == nil {
+		m.mu.Lock()
+		m.tapoClient = client
+		m.noteAuthSuccessLocked()
+		m.mu.Unlock()
+		return client, nil
+	}
+
+	if tapo.IsCredentialMismatch(err) && m.cfg.OnePasswordEnabled() {
+		if healed, healedClient := m.tryOnePasswordRefresh(forceReconnect); healed {
+			return healedClient, nil
+		}
+	}
+
+	if tapo.IsAuthFailure(err) {
+		m.maybeSendAuthFailureAlert()
+	}
+	return nil, err
+}
+
+// tryOnePasswordRefresh fetches a fresh password from 1Password (with cooldown),
+// updates in-memory credentials, retries KLAP auth, and on success persists
+// TAPO_PASSWORD to the .env file. Returns true when auth recovers.
+func (m *Monitor) tryOnePasswordRefresh(quiet bool) (bool, *tapo.LocalClient) {
+	m.mu.Lock()
+	cooldown := m.cfg.OpRefreshCooldown
+	if cooldown <= 0 {
+		cooldown = 15 * time.Minute
+	}
+	now := m.now()
+	if !m.opLastRefreshAttempt.IsZero() && now.Sub(m.opLastRefreshAttempt) < cooldown {
+		m.mu.Unlock()
+		log.Printf("🔐 1Password refresh skipped (cooldown; next attempt after %s)", cooldown)
+		return false, nil
+	}
+	m.opLastRefreshAttempt = now
+	ref := m.cfg.OpTapoPasswordRef
+	current := m.cfg.TapoPassword
+	resolver := m.opResolver
+	envFile := m.cfg.EnvFile
+	email := m.cfg.TapoEmail
+	ip := m.cfg.TapoDeviceIP
+	m.mu.Unlock()
+
+	if resolver == nil {
+		log.Printf("🔐 1Password refresh configured but resolver unavailable")
+		return false, nil
+	}
+
+	log.Printf("🔐 KLAP auth failed; fetching latest Tapo password from 1Password…")
+	ctx, cancel := context.WithTimeout(context.Background(), opsecret.DefaultResolveTimeout)
+	defer cancel()
+
+	fresh, err := resolver.Resolve(ctx, ref)
+	if err != nil {
+		log.Printf("🔐 1Password password fetch failed (details omitted)")
+		return false, nil
+	}
+	if fresh == current {
+		log.Printf("🔐 1Password password unchanged; not retrying KLAP with the same credentials")
+		return false, nil
 	}
 
 	client := tapo.NewLocalClient(m.httpClient)
-	if err := client.Connect(m.cfg.TapoDeviceIP, m.cfg.TapoEmail, m.cfg.TapoPassword, forceReconnect); err != nil {
-		return nil, err
+	if err := client.Connect(ip, email, fresh, quiet); err != nil {
+		log.Printf("🔐 Fetched 1Password password still failed KLAP auth")
+		return false, nil
 	}
+
+	m.mu.Lock()
+	m.cfg.TapoPassword = fresh
 	m.tapoClient = client
-	return client, nil
+	m.noteAuthSuccessLocked()
+	m.mu.Unlock()
+
+	if envFile != "" {
+		if err := config.UpdateEnvFileKey(envFile, "TAPO_PASSWORD", fresh); err != nil {
+			log.Printf("🔐 Password refreshed in memory but failed to persist to .env: %v", err)
+		} else {
+			log.Printf("🔐 Password refreshed from 1Password and persisted to .env")
+		}
+	} else {
+		log.Printf("🔐 Password refreshed from 1Password (in memory; no .env path to persist)")
+	}
+	return true, client
+}
+
+func (m *Monitor) noteAuthSuccessLocked() {
+	m.authAlertSent = false
+	m.authLastAlertAt = time.Time{}
+}
+
+func (m *Monitor) maybeSendAuthFailureAlert() {
+	m.mu.Lock()
+	now := m.now()
+	shouldAlert := !m.authAlertSent || (!m.authLastAlertAt.IsZero() && now.Sub(m.authLastAlertAt) >= authRealertInterval)
+	if !shouldAlert {
+		m.mu.Unlock()
+		return
+	}
+	m.authAlertSent = true
+	m.authLastAlertAt = now
+	m.mu.Unlock()
+
+	if !m.cfg.NtfyEnabled() {
+		log.Printf("⚠️  Tapo authentication failed (ntfy not configured; no auth alert sent)")
+		return
+	}
+	log.Printf("⚠️  Tapo authentication failed — sending auth-failure ntfy alert")
+	result := m.notifier.SendAuthFailureAlert()
+	if !result.Success {
+		log.Printf("⚠️  Auth-failure ntfy alert failed to send")
+	}
+}
+
+// AuthAlertState is exported for tests.
+type AuthAlertState struct {
+	AlertSent   bool
+	LastAlertAt time.Time
+}
+
+// AuthAlertSnapshot returns the current auth-alert dedup state (tests).
+func (m *Monitor) AuthAlertSnapshot() AuthAlertState {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return AuthAlertState{AlertSent: m.authAlertSent, LastAlertAt: m.authLastAlertAt}
 }
 
 func (m *Monitor) readEnergyUsage(client *tapo.LocalClient) DeviceStatus {
@@ -271,6 +438,9 @@ func (m *Monitor) ValidateCredentials() bool {
 		log.Printf("📧 Email notifications enabled: %s", m.cfg.EmailTo)
 	} else {
 		log.Printf("📧 Email notifications disabled (missing EMAIL_TO or POSTMARK_API_TOKEN)")
+	}
+	if m.cfg.OnePasswordEnabled() {
+		log.Printf("🔐 1Password password refresh enabled (ref configured; token present)")
 	}
 	log.Print("")
 	return true
