@@ -46,6 +46,8 @@ type Config struct {
 	// Optional 1Password Service Account auto-refresh (disabled when either is empty).
 	OpServiceAccountToken string
 	OpTapoPasswordRef     string
+	// OpCLIPath is the path to the `op` binary (default "op", resolved via PATH).
+	OpCLIPath string
 	// OpRefreshCooldown is the minimum time between 1Password fetch attempts.
 	OpRefreshCooldown time.Duration
 }
@@ -87,6 +89,7 @@ func Load(envFile string) (*Config, error) {
 		EnvFile:               path,
 		OpServiceAccountToken: os.Getenv("OP_SERVICE_ACCOUNT_TOKEN"),
 		OpTapoPasswordRef:     os.Getenv("OP_TAPO_PASSWORD_REF"),
+		OpCLIPath:             getenvDefault("OP_CLI_PATH", "op"),
 		OpRefreshCooldown:     getenvDurationSecsDefault("OP_REFRESH_COOLDOWN_SECS", 15*time.Minute),
 	}
 

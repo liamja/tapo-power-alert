@@ -186,31 +186,33 @@ When the P110 rejects KLAP authentication (wrong password/email, or third-party 
 
 ### Optional 1Password password refresh
 
-If both variables below are set, a KLAP credential mismatch triggers a fetch of the latest password from 1Password before alerting:
+If both variables below are set, a KLAP credential mismatch triggers a fetch of the latest password from 1Password (via the `op` CLI) before alerting:
 
 ```bash
 OP_SERVICE_ACCOUNT_TOKEN=ops_...
 OP_TAPO_PASSWORD_REF=op://TapoAlerts/Tapo/password
+# OP_CLI_PATH=/data/adb/tapo/op   # optional; default "op" on PATH
 # OP_REFRESH_COOLDOWN_SECS=900   # default 15 minutes between fetch attempts
 ```
 
-Leave them unset to disable — existing `.env` setups are unchanged.
+Leave token+ref unset to disable — existing `.env` setups are unchanged.
 
 **Behaviour**
 
-1. On credential mismatch, if the refresh cooldown has elapsed, resolve `OP_TAPO_PASSWORD_REF`.
+1. On credential mismatch, if the refresh cooldown has elapsed, run `op read --no-newline <OP_TAPO_PASSWORD_REF>` with `OP_SERVICE_ACCOUNT_TOKEN` in the child environment only (never on the command line / never logged).
 2. If the fetched password differs from the in-memory `TAPO_PASSWORD`, retry KLAP auth immediately.
 3. On success: update in-memory credentials, persist `TAPO_PASSWORD` to the `.env` file (other keys/comments preserved, `0600` permissions, safe quoting), and **skip** the auth-failure ntfy alert.
-4. If the fetch fails, the password is unchanged, or KLAP still fails → fall back to the deduplicated auth-failure alert.
+4. If `op` is missing, the fetch fails, the password is unchanged, or KLAP still fails → fall back to the deduplicated auth-failure alert.
 
-**Setup (read-only Service Account)**
+**Setup (CLI + read-only Service Account)**
 
 1. In 1Password, create a dedicated vault (e.g. `TapoAlerts`) and an item whose password field is your Tapo account password.
 2. Create a [Service Account](https://developer.1password.com/docs/service-accounts/get-started/) with **read-only** access to that vault only.
-3. Copy the service account token into `OP_SERVICE_ACCOUNT_TOKEN` and set `OP_TAPO_PASSWORD_REF` to `op://<vault>/<item>/password`.
-4. Ensure the phone can reach `1password.com` (and your ntfy server) over the network.
+3. Download the **Linux ARM64** [`op` CLI](https://developer.1password.com/docs/cli/get-started/) and place it on the phone (e.g. `/data/adb/tapo/op`), `chmod +x`.
+4. Set `OP_SERVICE_ACCOUNT_TOKEN`, `OP_TAPO_PASSWORD_REF=op://<vault>/<item>/password`, and optionally `OP_CLI_PATH=/data/adb/tapo/op` (or put `op` on `PATH`).
+5. Ensure the phone can reach `1password.com` (and your ntfy server) over the network.
 
-The Go binary embeds the official 1Password SDK (pure-Go wazero WASM; `CGO_ENABLED=0` static `linux/arm64` builds stay fully static — no `op` CLI required on the device).
+This build shells out to `op` instead of embedding the 1Password Go SDK / wazero (which SIGILL’d on the Galaxy S8’s older kernel). The Go binary itself stays a small static `linux/arm64` binary.
 
 ## How it works
 
@@ -263,7 +265,7 @@ tapo-power-alert/
 │   ├── tapo/               # KLAP local protocol
 │   ├── notify/             # ntfy + Postmark (+ auth-failure alerts)
 │   ├── monitor/            # glue + reconnect + auth alert / 1Password refresh
-│   ├── opsecret/           # optional 1Password Service Account secret resolve
+│   ├── opsecret/           # optional 1Password resolve via `op` CLI (os/exec)
 │   ├── httpserver/         # HTTP API
 │   └── netutil/            # DNS fallback + embedded CA bundle
 ├── legacy/                 # previous Bun server.js
@@ -290,7 +292,9 @@ See [`legacy/`](legacy/) for `server.js` and its `package.json`. Prefer the Go b
 |---------|-----|
 | Credential validation failed | Enable Third-Party Compatibility in the Tapo app; confirm IP and account; check auth-failure ntfy / 1Password refresh logs |
 | Auth-failure ntfy spam | Should not happen — alerts are once per outage (24h re-alert max). Confirm you are on a build with auth-alert dedup |
-| 1Password refresh never runs | Both `OP_SERVICE_ACCOUNT_TOKEN` and `OP_TAPO_PASSWORD_REF` must be set; wait for `OP_REFRESH_COOLDOWN_SECS` |
+| 1Password refresh never runs | Both `OP_SERVICE_ACCOUNT_TOKEN` and `OP_TAPO_PASSWORD_REF` must be set; install linux/arm64 `op` and set `OP_CLI_PATH` if needed; wait for `OP_REFRESH_COOLDOWN_SECS` |
+| `op CLI not found` in logs | Install the Linux ARM64 `op` binary; set `OP_CLI_PATH` to its absolute path (e.g. `/data/adb/tapo/op`) |
+| SIGILL / illegal instruction at startup | Use a build **without** the 1Password Go SDK/wazero (this `op` CLI approach). Redeploy from current `main`. |
 | DNS / ntfy TLS errors on phone | Ensure `DNS_SERVER` is reachable; binary embeds CA roots — update the binary if roots are stale |
 | No push | Confirm ntfy subscription to the exact topic; check logs |
 | Process dies overnight | Battery unrestricted + `termux-wake-lock` + `termux-services` |

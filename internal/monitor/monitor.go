@@ -98,7 +98,7 @@ func New(cfg *config.Config, httpClient *http.Client, opts ...Option) *Monitor {
 		now:        time.Now,
 	}
 	if cfg != nil && cfg.OnePasswordEnabled() {
-		m.opResolver = opsecret.NewSDKResolver(cfg.OpServiceAccountToken)
+		m.opResolver = opsecret.NewCLIResolver(cfg.OpServiceAccountToken, cfg.OpCLIPath)
 	}
 	for _, opt := range opts {
 		opt(m)
@@ -440,7 +440,11 @@ func (m *Monitor) ValidateCredentials() bool {
 		log.Printf("📧 Email notifications disabled (missing EMAIL_TO or POSTMARK_API_TOKEN)")
 	}
 	if m.cfg.OnePasswordEnabled() {
-		log.Printf("🔐 1Password password refresh enabled (ref configured; token present)")
+		cli := m.cfg.OpCLIPath
+		if cli == "" {
+			cli = "op"
+		}
+		log.Printf("🔐 1Password password refresh enabled (op CLI: %s; ref configured; token present)", cli)
 	}
 	log.Print("")
 	return true
